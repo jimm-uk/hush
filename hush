@@ -9,8 +9,9 @@
 # kept per folder in .hush/sessions/. Run from hush's own folder, it uses ./work.
 #
 #   hush setup          one-time: policy preset, build the kit image (needs network)
-#   hush [-y]           start MLX server if needed, then attach Pi
-#                       (-y: don't ask before mounting a new folder)
+#   hush [-y] [--learn] start MLX server if needed, then attach Pi
+#                       (-y: don't ask before mounting a new folder;
+#                        --learn: let Pi write to the shared agent home)
 #                       Asks each start whether to allow internet for the session;
 #                       --online / --offline answer in advance. Off when Pi exits.
 #   hush where          show the folder and sandbox the current directory maps to
@@ -29,6 +30,8 @@
 #                HUSH_MODELS_ROOT=~/models  HUSH_DEFAULT_MODEL=<publisher/folder>
 #                HUSH_BIND=127.0.0.1  SBX_MEMORY=8g
 #                HUSH_WORKSPACE=<folder to mount instead of the current one>
+#                HUSH_AGENTS_HOME=<shared skills/learnings folder; default .hush/agents>
+#                HUSH_LEARN=1 (same as --learn)
 #                HUSH_SBX_NAME=<sandbox name instead of the derived one>
 #                HUSH_NET=ask|on|off (internet for the session; default ask)
 #                HUSH_YES=1 (same as -y)  HUSH_STOP_ON_EXIT=ask|yes|no (MLX server, when Pi exits)
@@ -57,6 +60,7 @@ for a in "$@"; do
     -y|--yes)  YES=1 ;;
     --online)  HUSH_NET=on ;;
     --offline) HUSH_NET=off ;;
+    --learn)   HUSH_LEARN=1 ;;
     *)         ARGS+=("$a") ;;
   esac
 done
@@ -95,6 +99,15 @@ APPROVED="$STATE/approved"
 # Pi's session history for this folder, mounted over ~/.pi/agent/sessions.
 SESSIONS="$STATE/sessions/$WSHASH"
 PI_SESSIONS=/home/agent/.pi/agent/sessions
+# Agent home shared by every session (skills, LEARNINGS.md), mounted over
+# ~/.agents, where Pi looks for skills. Read-only unless --learn / HUSH_LEARN=1,
+# so content in one folder can't plant a skill that runs in another.
+AGENTS_HOME="${HUSH_AGENTS_HOME:-$ROOT/.hush/agents}"
+[[ "$AGENTS_HOME" == /* ]] || AGENTS_HOME="$CALLER_PWD/$AGENTS_HOME"
+PI_AGENTS=/home/agent/.agents
+agents_mount() {
+  if [[ "${HUSH_LEARN:-0}" != 0 ]]; then echo "$AGENTS_HOME:$PI_AGENTS"; else echo "$AGENTS_HOME:$PI_AGENTS:ro"; fi
+}
 # Model library (<publisher>/<repo>/ folders). LM Studio is pointed here too.
 MODELS_ROOT="${HUSH_MODELS_ROOT:-$HOME/models}"
 # Model served as "default_model" when HUSH_MODEL is unset (best in testing).
@@ -130,6 +143,8 @@ check_workspace() {
     || die "refusing to mount $w: it contains hush itself ($ROOT)."
   [[ "$w/" != "$ROOT/"* || "$w/" == "$ROOT/work/"* ]] \
     || die "refusing to mount $w: inside hush's own folder only work/ may be mounted."
+  [[ "$AGENTS_HOME/" != "$w/"* && "$w/" != "$AGENTS_HOME/"* ]] \
+    || die "refusing to mount $w: it overlaps the shared agent home ($AGENTS_HOME)."
 }
 
 pick_model_dir() {
@@ -258,12 +273,13 @@ approve() {
 create() {
   check_workspace
   approve
-  mkdir -p "$WORKSPACE" "$SESSIONS"
-  chmod 700 "$STATE/sessions" "$SESSIONS"
+  mkdir -p "$WORKSPACE" "$SESSIONS" "$AGENTS_HOME/skills"
+  chmod 700 "$STATE/sessions" "$SESSIONS" "$AGENTS_HOME"
   info "creating sandbox '$NAME' (workspace: $WORKSPACE)"
+  [[ "${HUSH_LEARN:-0}" == 0 ]] || info "agent home is WRITABLE this session: $AGENTS_HOME"
   # Default would be 50% of host RAM (32 GiB); the tooling needs far less.
   sbx create --name "$NAME" --memory "${SBX_MEMORY:-8g}" "$KIT" \
-    "$WORKSPACE" "$SESSIONS:$PI_SESSIONS" >/dev/null
+    "$WORKSPACE" "$SESSIONS:$PI_SESSIONS" "$(agents_mount)" >/dev/null
   # The kit opens the MLX port too; this per-sandbox rule makes sure of it.
   sbx policy allow network --sandbox "$NAME" "localhost:$PORT" >/dev/null 2>&1 || true
 }
@@ -388,6 +404,9 @@ verify_inside() {
     printf 'anon tooling    : '; python -c 'import pymupdf, spacy, presidio_analyzer; spacy.load(\"en_core_web_lg\"); print(\"OK\")'
     printf 'libreoffice     : '; soffice --version | head -1
     printf 'pi sessions dir : '; touch $PI_SESSIONS/.w 2>/dev/null && rm -f $PI_SESSIONS/.w && echo 'mounted, writable' || echo FAILED
+    printf 'agent home      : '; if [ ! -d $PI_AGENTS/skills ]; then echo 'NOT MOUNTED'
+      elif touch $PI_AGENTS/.w 2>/dev/null; then rm -f $PI_AGENTS/.w; echo 'mounted, writable (--learn)'
+      else echo 'mounted, read-only'; fi
   "
 }
 
@@ -403,7 +422,8 @@ case "${1:-run}" in
   mem)      grep "\[mem\]" "$LOG" | tail -${2:-10} ;;
   shell)    need_sbx; with_sandbox sbx exec -it "$NAME" bash ;;
   verify)   verify ;;
-  where)    printf 'workspace: %s\nsandbox  : %s\nkit      : %s\n' "$WORKSPACE" "$NAME" "${KIT#./kit/}"; check_workspace ;;
+  where)    printf 'workspace: %s\nsandbox  : %s\nkit      : %s\nagents   : %s (%s)\n' "$WORKSPACE" "$NAME" "${KIT#./kit/}" \
+              "$AGENTS_HOME" "$([[ "${HUSH_LEARN:-0}" != 0 ]] && echo writable || echo read-only)"; check_workspace ;;
   build|rebuild) need_sbx; build ;;
   rm)       need_sbx; if sandbox_exists; then destroy; info "removed '$NAME'"; else info "no sandbox for this folder"; fi ;;
   forget)   if [[ -f "$APPROVED" ]]; then grep -vxF "$WORKSPACE" "$APPROVED" >"$APPROVED.tmp" || true; mv "$APPROVED.tmp" "$APPROVED"; fi

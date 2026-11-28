@@ -83,6 +83,11 @@ hush build      # rebuild the kit image now
 - Every start asks whether to **allow internet for this session**. The answer
   defaults to no. `--online` / `--offline` or `HUSH_NET=on|off` answer in
   advance.
+- Pi's skills and learnings live in one shared **agent home**, mounted at
+  `~/.agents` in every session. It's read-only unless you start with
+  `hush --learn` (`HUSH_LEARN=1`), so a document in one folder can't plant a
+  skill that runs in another. Review what Pi saved with
+  `ls -lt .hush/agents/skills`.
 - `-y` / `HUSH_YES=1` skips the folder approval. `HUSH_WORKSPACE=<dir>` mounts
   a different folder.
 - When Pi exits, hush asks whether to stop MLX (`HUSH_STOP_ON_EXIT=yes|no`).
@@ -99,6 +104,7 @@ genuinely hard steps.
 | Your files | Your folder, the only thing mounted | Permanent |
 | Pi history | `.hush/sessions/<hash>/`, mounted per folder | Until `hush forget` |
 | Folder approvals | `.hush/approved` | Until `hush forget` |
+| Skills and learnings | `.hush/agents/` (or `HUSH_AGENTS_HOME`), mounted at `~/.agents` | Permanent |
 | Model weights | `~/models/`, never mounted | Permanent |
 | MLX server | Host process, log in `.hush/mlx.log` | Until `hush stop` |
 | Kit image | Built from `kit/hush-sandbox/` | Rebuilt when the kit changes |
