@@ -17,15 +17,22 @@ reading a contract as writing a script.
   about 35 GB; smaller models work too).
 - **Docker Sandboxes**:
   `brew trust docker/tap && brew install docker/tap/sbx && sbx login`
-- **MLX**: `pip install mlx-lm`
+- **Python 3.12+** (e.g. from python.org). `install.sh` puts mlx-lm in its own
+  environment.
 - At least one MLX model in `~/models/<publisher>/<repo>/`.
 
 Then, once:
 
 ```bash
-ln -s "$PWD/hush" ~/bin/hush   # or anywhere on your PATH
-hush setup                     # locks the network down and builds the image
+git clone git@github.com:jimm-uk/hush.git
+cd hush
+./install.sh   # mlx-lm, a `hush` command in ~/.local/bin; safe to run again
+hush setup     # locks the network down and builds the image
 ```
+
+Your data lives outside the repo, in `~/.local/share/hush` and
+`~/.local/state/hush`, so a fresh clone or `git clean` never touches it.
+An older hush's `.hush/` folder is moved there the first time you run it.
 
 ## How it works
 
@@ -37,7 +44,7 @@ flowchart LR
         mlx["MLX server<br/>127.0.0.1:8080"]
         models[("~/models")]
         folder[("Your folder")]
-        state[(".hush/sessions/")]
+        state[("~/.local/share/hush")]
     end
 
     subgraph SBX["Sandbox: one per session, deleted on exit"]
@@ -87,7 +94,7 @@ hush build      # rebuild the kit image now
   `~/.agents` in every session. It's read-only unless you start with
   `hush --learn` (`HUSH_LEARN=1`), so a document in one folder can't plant a
   skill that runs in another. Review what Pi saved with
-  `ls -lt .hush/agents/skills`.
+  `ls -lt ~/.local/share/hush/agents/skills`.
 - `-y` / `HUSH_YES=1` skips the folder approval. `HUSH_WORKSPACE=<dir>` mounts
   a different folder.
 - When Pi exits, hush asks whether to stop MLX (`HUSH_STOP_ON_EXIT=yes|no`).
@@ -102,11 +109,11 @@ genuinely hard steps.
 | | Where | Lifetime |
 |---|---|---|
 | Your files | Your folder, the only thing mounted | Permanent |
-| Pi history | `.hush/sessions/<hash>/`, mounted per folder | Until `hush forget` |
-| Folder approvals | `.hush/approved` | Until `hush forget` |
-| Skills and learnings | `.hush/agents/` (or `HUSH_AGENTS_HOME`), mounted at `~/.agents` | Permanent |
+| Pi history | `~/.local/share/hush/sessions/<hash>/`, mounted per folder | Until `hush forget` |
+| Folder approvals | `~/.local/share/hush/approved` | Until `hush forget` |
+| Skills and learnings | `~/.local/share/hush/agents/` (or `HUSH_AGENTS_HOME`), mounted at `~/.agents` | Permanent |
 | Model weights | `~/models/`, never mounted | Permanent |
-| MLX server | Host process, log in `.hush/mlx.log` | Until `hush stop` |
+| MLX server | Host process, log in `~/.local/state/hush/mlx.log` | Until `hush stop` |
 | Kit image | Built from `kit/hush-sandbox/` | Rebuilt when the kit changes |
 | **The sandbox** and anything written outside your folder | sbx | **One session** |
 
@@ -149,7 +156,7 @@ QAT** (small and quick; keep thinking off) and **gpt-oss 20B** (fastest).
 ```bash
 hush verify          # expect: model OK, every site blocked
 sbx policy log       # what the proxy blocked
-tail -f .hush/mlx.log
+tail -f ~/.local/state/hush/mlx.log
 ```
 
 - `model endpoint: FAILED` (502) means MLX isn't running. Run `hush serve`.
@@ -192,7 +199,7 @@ Short version: `sbx/pi-image` (via the `sbx/pi-kit` kit) gives you Pi in a sandb
 | **Supply chain**      | `latest` tag, rebuilt nightly. Pi updates itself (`pi update --self`).                                | Base image pinned by digest, Pi by SHA-256, Python packages by hash (`requirements.lock`)                                                                                                                                                                           |
 | **Sandbox lifetime**  | Up to you                                                                                             | One throwaway sandbox per session, deleted on exit. `hush rm` cleans up after a killed session.                                                                                                                                                                     |
 | **What gets mounted** | Up to you                                                                                             | Only the current folder, after a one-time approval per folder (`-y` skips it)                                                                                                                                                                                       |
-| **Pi history**        | Lives inside the sandbox unless you persist it                                                        | Kept per folder in `.hush/sessions/<hash>/`, so `/resume` works across throwaway sandboxes                                                                                                                                                                          |
+| **Pi history**        | Lives inside the sandbox unless you persist it                                                        | Kept per folder in `~/.local/share/hush/sessions/<hash>/`, so `/resume` works across throwaway sandboxes                                                                                                                                                       |
 | **Credentials**       | Pass-through is up to the kit                                                                         | `GH_TOKEN` and the SSH agent are stripped from Pi's environment                                                                                                                                                                                                     |
 | **Agent config**      | Pi defaults                                                                                           | Ships `AGENTS.md` and Pi settings (thinking toggles, model notes)                                                                                                                                                                                                   |
 | **Checks and ops**    | —                                                                                                     | `verify` (model reachable, internet blocked), `status`, `mem`, `where`, `stop`, `forget`                                                                                                                                                                            |

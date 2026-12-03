@@ -1,0 +1,3 @@
+# The host's model server (mlx_serve.py), installed by ./install.sh into .venv.
+# Not the sandbox's packages: those are in kit/hush-sandbox/files/.
+mlx-lm==0.32.2

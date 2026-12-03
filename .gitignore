@@ -1,7 +1,9 @@
 # client data and experiments: never public
 work/
 
-# local state: venv, sessions, logs, retired-kit tarball
+# the model server's Python environment (install.sh)
+.venv/
+# where an older hush kept its state (now ~/.local/share/hush, ~/.local/state/hush)
 .hush/
 
 # tooling / OS

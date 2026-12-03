@@ -3,7 +3,7 @@
 # (sbx needs nested virtualisation, which the test beds don't have):
 #   - here: bash -n and shellcheck on hush;
 #   - macOS (mac1): tests/ with the Mac's /usr/bin/python3, as hush runs
-#     pi_models.py, then hush serve, a question to the MLX server, hush stop,
+#     pi_models.py, tests/test_paths.sh (where hush keeps data), then hush serve, a question to the MLX server, hush stop,
 #     with MODEL (default gemma-3-1b-it-qat-4bit) from tester's ~/models
 #     (SKIP if it isn't there);
 #   - Debian (deb1), at the same time: tests/ with the sandbox's Python
@@ -55,8 +55,9 @@ on() {
 
 path='export PATH=/usr/local/bin:$PATH'
 mac_unit='/usr/bin/python3 -I -m unittest discover tests'
-# The MLX server through hush itself, on a spare port, with mlx-lm in .hush/venv.
-serve='m=$(find "$HOME/models" -maxdepth 2 -type d -name "'"$MODEL"'" 2>/dev/null | head -n 1); if [ -z "$m" ]; then echo "SKIP server: no '"$MODEL"' in ~/models"; else c=$HOME/.cache/kylix-tests/hush; v=$c/mlx; if [ ! -x $v/bin/python ]; then rm -rf $v && uv venv -q -p 3.12 $v && uv pip install -q -p $v/bin/python mlx-lm; fi; mkdir -p .hush && ln -sfn $v .hush/venv && (rc=0; HUSH_MODEL=$m HUSH_PORT=18080 ./hush serve </dev/null || rc=1; [ $rc = 1 ] || curl -fsS -m 120 http://127.0.0.1:18080/v1/chat/completions -H "Content-Type: application/json" -d "{\"model\":\"default_model\",\"max_tokens\":20,\"messages\":[{\"role\":\"user\",\"content\":\"Reply with one word: the capital of France?\"}]}" >.hush/answer || rc=1; HUSH_PORT=18080 ./hush stop; cat .hush/answer 2>/dev/null; echo; [ $rc = 0 ] && grep -qi paris .hush/answer); fi'
+# The MLX server through hush itself, on a spare port, with mlx-lm in .venv
+# and hush's data in a folder of its own.
+serve='m=$(find "$HOME/models" -maxdepth 2 -type d -name "'"$MODEL"'" 2>/dev/null | head -n 1); if [ -z "$m" ]; then echo "SKIP server: no '"$MODEL"' in ~/models"; else c=$HOME/.cache/kylix-tests/hush; v=$c/mlx; if [ ! -x $v/bin/python ]; then rm -rf $v && uv venv -q -p 3.12 $v && uv pip install -q -p $v/bin/python mlx-lm; fi; ln -sfn $v .venv && export XDG_DATA_HOME=$PWD/.t/share XDG_STATE_HOME=$PWD/.t/state && mkdir -p .t && (rc=0; HUSH_MODEL=$m HUSH_PORT=18080 ./hush serve </dev/null || rc=1; [ $rc = 1 ] || curl -fsS -m 120 http://127.0.0.1:18080/v1/chat/completions -H "Content-Type: application/json" -d "{\"model\":\"default_model\",\"max_tokens\":20,\"messages\":[{\"role\":\"user\",\"content\":\"Reply with one word: the capital of France?\"}]}" >.t/answer || rc=1; HUSH_PORT=18080 ./hush stop; cat .t/answer 2>/dev/null; echo; [ $rc = 0 ] && grep -qi paris .t/answer); fi'
 # The sandbox's packages, by hash, as its image installs them.
 anon='c=$HOME/.cache/kylix-tests/hush; v=$c/anon-'"$lock"'; if [ ! -x $v/bin/python ]; then rm -rf $c/anon-'"$lock"' && find $c -maxdepth 1 -name "anon-*" -exec rm -rf {} + 2>/dev/null; uv venv -q -p 3.12 $v && uv pip install -q -p $v/bin/python --require-hashes -r kit/hush-sandbox/files/requirements.lock; fi; $v/bin/python -m unittest discover tests'
 
@@ -81,7 +82,7 @@ result() {
 	grep -h '^SKIP' "$out/$1.log" || true
 }
 
-job macos on "$MAC" "$path && $mac_unit && $serve"
+job macos on "$MAC" "$path && $mac_unit && bash tests/test_paths.sh && $serve"
 job debian on "$DEB" "$path && $anon"
 result macos
 result debian

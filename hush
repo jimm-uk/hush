@@ -6,7 +6,14 @@
 # sandbox (one generic kit, kit/hush-sandbox) with that folder, and only that
 # folder, mounted; the sandbox is deleted when Pi exits. The first time in a
 # folder you are asked to confirm the mount. Pi's session history (/resume) is
-# kept per folder in .hush/sessions/. Run from hush's own folder, it uses ./work.
+# kept per folder in ~/.local/share/hush/sessions/. Run from hush's own folder,
+# it uses ./work.
+#
+# Your data lives outside this repo, so a fresh clone keeps it:
+#   ~/.local/share/hush   approvals, Pi history, the shared agent home
+#   ~/.local/state/hush   the MLX server's pid, model and log
+# (XDG_DATA_HOME / XDG_STATE_HOME move them.) An older .hush/ in the repo is
+# moved there on first run. ./install.sh makes the `hush` command.
 #
 #   hush setup          one-time: policy preset, build the kit image (needs network)
 #   hush [-y] [--learn] start MLX server if needed, then attach Pi
@@ -30,7 +37,7 @@
 #                HUSH_MODELS_ROOT=~/models  HUSH_DEFAULT_MODEL=<publisher/folder>
 #                HUSH_BIND=127.0.0.1  SBX_MEMORY=8g
 #                HUSH_WORKSPACE=<folder to mount instead of the current one>
-#                HUSH_AGENTS_HOME=<shared skills/learnings folder; default .hush/agents>
+#                HUSH_AGENTS_HOME=<shared skills/learnings folder; default ~/.local/share/hush/agents>
 #                HUSH_LEARN=1 (same as --learn)
 #                HUSH_SBX_NAME=<sandbox name instead of the derived one>
 #                HUSH_NET=ask|on|off (internet for the session; default ask)
@@ -91,18 +98,28 @@ NAME="$(sbx_name)"
 KIT="./kit/hush-sandbox"
 PORT="${HUSH_PORT:-8080}"
 BIND="${HUSH_BIND:-127.0.0.1}"
-STATE="$ROOT/.hush"
-PIDFILE="$STATE/mlx.pid"
-LOG="$STATE/mlx.log"
+# Your data (DATA_DIR) and the MLX server's runtime files (STATE_DIR), outside
+# the repo and only yours. Neither may ever be mounted: a sandbox that could
+# write the pid file could make `hush stop` kill any process, and one that
+# could write `approved` could approve its own mounts (see check_workspace).
+DATA_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/hush"
+STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/hush"
+mkdir -p "$DATA_DIR" "$STATE_DIR"
+chmod 700 "$DATA_DIR" "$STATE_DIR"
+DATA_DIR="$(cd -P "$DATA_DIR" && pwd)"
+STATE_DIR="$(cd -P "$STATE_DIR" && pwd)"
+LEGACY="$ROOT/.hush"   # where all of this lived before
+PIDFILE="$STATE_DIR/mlx.pid"
+LOG="$STATE_DIR/mlx.log"
 # Folders the user has agreed to mount (one path per line).
-APPROVED="$STATE/approved"
+APPROVED="$DATA_DIR/approved"
 # Pi's session history for this folder, mounted over ~/.pi/agent/sessions.
-SESSIONS="$STATE/sessions/$WSHASH"
+SESSIONS="$DATA_DIR/sessions/$WSHASH"
 PI_SESSIONS=/home/agent/.pi/agent/sessions
 # Agent home shared by every session (skills, LEARNINGS.md), mounted over
 # ~/.agents, where Pi looks for skills. Read-only unless --learn / HUSH_LEARN=1,
 # so content in one folder can't plant a skill that runs in another.
-AGENTS_HOME="${HUSH_AGENTS_HOME:-$ROOT/.hush/agents}"
+AGENTS_HOME="${HUSH_AGENTS_HOME:-$DATA_DIR/agents}"
 [[ "$AGENTS_HOME" == /* ]] || AGENTS_HOME="$CALLER_PWD/$AGENTS_HOME"
 PI_AGENTS=/home/agent/.agents
 agents_mount() {
@@ -113,7 +130,6 @@ MODELS_ROOT="${HUSH_MODELS_ROOT:-$HOME/models}"
 # Model served as "default_model" when HUSH_MODEL is unset (best in testing).
 DEFAULT_MODEL="${HUSH_DEFAULT_MODEL:-lmstudio-community/Qwen3.6-35B-A3B-MLX-8bit}"
 
-mkdir -p "$STATE"
 for v in $(compgen -e | grep '^QWEN_' || true); do
   printf '\033[33mwarn:\033[0m %s is no longer used; variables are now HUSH_* (see --help)\n' "$v" >&2
 done
@@ -121,6 +137,32 @@ done
 die()  { printf '\033[31merror:\033[0m %s\n' "$*" >&2; exit 1; }
 info() { printf '\033[36m==>\033[0m %s\n' "$*"; }
 warn() { printf '\033[33mwarn:\033[0m %s\n' "$*" >&2; }
+
+# Move what an older hush kept in the repo's .hush/ to DATA_DIR and STATE_DIR.
+# Each item moves only if nothing is there yet: nothing is ever overwritten.
+# Not while a hush sandbox runs, since it has its Pi history mounted from there.
+migrate_legacy() {
+  [[ -d "$LEGACY" ]] || return 0
+  local f dst moved=() items=(approved sessions mlx.pid mlx.model mlx.log)
+  [[ -n "${HUSH_AGENTS_HOME:-}" ]] || items+=(agents)
+  for f in "${items[@]}"; do [[ -e "$LEGACY/$f" ]] && break; f=""; done
+  [[ -n "$f" ]] || return 0
+  if command -v sbx >/dev/null && sbx ls 2>/dev/null | awk 'NR>1 && $1 ~ /^hush-/' | grep -qi running; then
+    warn "a hush session is running, so $LEGACY wasn't moved yet; it will be next time"
+    return 0
+  fi
+  for f in "${items[@]}"; do
+    [[ -e "$LEGACY/$f" ]] || continue
+    case "$f" in mlx.*) dst="$STATE_DIR/$f" ;; *) dst="$DATA_DIR/$f" ;; esac
+    if [[ -e "$dst" ]]; then
+      warn "both $LEGACY/$f and $dst exist; hush uses $dst and left the other alone"
+    else
+      mv "$LEGACY/$f" "$dst" && moved+=("$f")
+    fi
+  done
+  [[ ${#moved[@]} -eq 0 ]] || info "moved ${moved[*]} from $LEGACY to $DATA_DIR and $STATE_DIR"
+}
+migrate_legacy
 
 # confirm "question": 0 = yes, 1 = no, 2 = no terminal to ask on.
 confirm() {
@@ -145,13 +187,18 @@ check_workspace() {
     || die "refusing to mount $w: inside hush's own folder only work/ may be mounted."
   [[ "$AGENTS_HOME/" != "$w/"* && "$w/" != "$AGENTS_HOME/"* ]] \
     || die "refusing to mount $w: it overlaps the shared agent home ($AGENTS_HOME)."
+  local d
+  for d in "$DATA_DIR" "$STATE_DIR"; do
+    [[ "$d/" != "$w/"* && "$w/" != "$d/"* ]] \
+      || die "refusing to mount $w: it overlaps hush's own data ($d)."
+  done
 }
 
 pick_model_dir() {
   # Model served as "default_model". HUSH_MODEL is a path, or a folder name
   # ("Qwen3.8-27B-MLX-6bit" or "publisher/folder") looked up in $MODELS_ROOT.
   # With a server already up, that is whatever it was started with.
-  if [[ -z "${HUSH_MODEL:-}" && -s "$STATE/mlx.model" ]] && server_up; then cat "$STATE/mlx.model"; return; fi
+  if [[ -z "${HUSH_MODEL:-}" && -s "$STATE_DIR/mlx.model" ]] && server_up; then cat "$STATE_DIR/mlx.model"; return; fi
   local m="${HUSH_MODEL:-$DEFAULT_MODEL}" hit
   if [[ "$m" == /* || "$m" == ./* ]]; then echo "$m"; return; fi
   if [[ -d "$MODELS_ROOT/$m" ]]; then echo "$MODELS_ROOT/$m"; return; fi
@@ -162,7 +209,7 @@ pick_model_dir() {
 # Rebuild Pi's model list from every MLX chat model in $MODELS_ROOT and push it
 # into the sandbox (Pi re-reads it each time /model opens).
 sync_models() {
-  local out="$STATE/pi-models.json"
+  local out="$STATE_DIR/pi-models.json"
   /usr/bin/python3 -I "$ROOT/pi_models.py" "$MODELS_ROOT" "$(pick_model_dir)" >"$out" || { warn "model scan failed; keeping Pi's existing list"; return; }
   sbx exec -i "$NAME" bash -c 'cat > ~/.pi/agent/models.json' <"$out" >/dev/null 2>&1 \
     && info "Pi model list: $(grep -c '"id"' "$out") models from $MODELS_ROOT" \
@@ -218,8 +265,10 @@ serve() {
   # Thinking off unless the client asks (Pi: shift+tab / thinking level 'high').
   local tmpl_args='{"enable_thinking":false}'
   tmpl_args="${HUSH_TEMPLATE_ARGS:-$tmpl_args}"
-  # Prefer hush's private venv (newer mlx-lm; system Python left untouched).
-  local py="$STATE/venv/bin/python"
+  # Prefer hush's private venv from install.sh (pinned mlx-lm; system Python
+  # left untouched), then one an older hush used, then mlx_lm.server's Python.
+  local py="$ROOT/.venv/bin/python"
+  [[ -x "$py" ]] || py="$LEGACY/venv/bin/python"
   [[ -x "$py" ]] || py="$(head -1 "$(mlx_bin)" | sed 's/^#! *//')"
   HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 nohup $py "$ROOT/mlx_serve.py" \
     --model "$model" --host "$BIND" --port "$PORT" \
@@ -228,7 +277,7 @@ serve() {
     --decode-concurrency 2 --prompt-concurrency 1 \
     --chat-template-args "$tmpl_args" >"$LOG" 2>&1 &
   echo $! >"$PIDFILE"
-  echo "$model" >"$STATE/mlx.model"
+  echo "$model" >"$STATE_DIR/mlx.model"
   printf 'waiting for model to load'
   for _ in $(seq 1 300); do
     if server_up; then echo; info "MLX server ready"; return; fi
@@ -244,7 +293,7 @@ stop_server() {
   else
     info "no MLX server started by this script is running"
   fi
-  rm -f "$PIDFILE" "$STATE/mlx.model"
+  rm -f "$PIDFILE" "$STATE_DIR/mlx.model"
 }
 
 need_sbx() {
@@ -274,7 +323,7 @@ create() {
   check_workspace
   approve
   mkdir -p "$WORKSPACE" "$SESSIONS" "$AGENTS_HOME/skills"
-  chmod 700 "$STATE/sessions" "$SESSIONS" "$AGENTS_HOME"
+  chmod 700 "$DATA_DIR/sessions" "$SESSIONS" "$AGENTS_HOME"
   info "creating sandbox '$NAME' (workspace: $WORKSPACE)"
   [[ "${HUSH_LEARN:-0}" == 0 ]] || info "agent home is WRITABLE this session: $AGENTS_HOME"
   # Default would be 50% of host RAM (32 GiB); the tooling needs far less.
@@ -422,8 +471,10 @@ case "${1:-run}" in
   mem)      grep "\[mem\]" "$LOG" | tail -${2:-10} ;;
   shell)    need_sbx; with_sandbox sbx exec -it "$NAME" bash ;;
   verify)   verify ;;
-  where)    printf 'workspace: %s\nsandbox  : %s\nkit      : %s\nagents   : %s (%s)\n' "$WORKSPACE" "$NAME" "${KIT#./kit/}" \
-              "$AGENTS_HOME" "$([[ "${HUSH_LEARN:-0}" != 0 ]] && echo writable || echo read-only)"; check_workspace ;;
+  where)    printf 'workspace: %s\nsandbox  : %s\nkit      : %s\nagents   : %s (%s)\ndata     : %s\nstate    : %s\n' \
+              "$WORKSPACE" "$NAME" "${KIT#./kit/}" "$AGENTS_HOME" \
+              "$([[ "${HUSH_LEARN:-0}" != 0 ]] && echo writable || echo read-only)" "$DATA_DIR" "$STATE_DIR"
+            check_workspace ;;
   build|rebuild) need_sbx; build ;;
   rm)       need_sbx; if sandbox_exists; then destroy; info "removed '$NAME'"; else info "no sandbox for this folder"; fi ;;
   forget)   if [[ -f "$APPROVED" ]]; then grep -vxF "$WORKSPACE" "$APPROVED" >"$APPROVED.tmp" || true; mv "$APPROVED.tmp" "$APPROVED"; fi
