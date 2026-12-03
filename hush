@@ -81,7 +81,7 @@ fi
 # Sandbox name, derived from the path: hush-<folder>-<6 hex of path hash>.
 sbx_name() {
   if [[ -n "${HUSH_SBX_NAME:-}" ]]; then echo "$HUSH_SBX_NAME"; return; fi
-  local slug hash
+  local slug
   slug="$(basename "$WORKSPACE" | tr '[:upper:]' '[:lower:]' \
           | LC_ALL=C sed -e 's/[^a-z0-9]\{1,\}/-/g' -e 's/^-//' | cut -c1-40 | sed 's/-$//')"
   echo "hush-${slug:+$slug-}${WSHASH:0:6}"

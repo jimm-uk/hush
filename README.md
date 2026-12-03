@@ -156,6 +156,8 @@ tail -f .hush/mlx.log
 - "network proxy is not initialized" means you need `sbx daemon restart`.
 - A `BrokenPipeError` in the MLX log is harmless.
 
+After changing hush, `scripts/test-vms.sh` (in Kylix) checks what it can without Docker Sandboxes: shellcheck on `hush`, `pi_models.py` against a made-up model library, `hush serve` answering on the macOS test bed, and `hush-anon` end to end with the sandbox's own packages on Debian. The tests are in `tests/`.
+
 ## Example Use-Case: anonymising a document
 
 One thing hush is good for is stripping names out of an Office document
