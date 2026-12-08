@@ -46,6 +46,12 @@ mkdir -p "$BIN_DIR"
 LINK=$BIN_DIR/hush
 if [ -L "$LINK" ] && [ "$(readlink "$LINK")" = "$ROOT/hush" ]; then
   say "$LINK is already installed"
+elif [ -L "$LINK" ] && [ ! -e "$LINK" ]; then
+  # A link to a copy that's gone (moved or deleted): point it here instead.
+  OLD_TARGET=$(readlink "$LINK")
+  rm -f "$LINK"
+  ln -s "$ROOT/hush" "$LINK"
+  say "relinked $LINK to this copy ($OLD_TARGET is gone)"
 elif [ -e "$LINK" ] || [ -L "$LINK" ]; then
   say "$LINK already exists and isn't a link to this copy, so it's left alone"
 else
